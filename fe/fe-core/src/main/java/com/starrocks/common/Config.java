@@ -1504,7 +1504,7 @@ public class Config extends ConfigBase {
      * You may reduce this number to avoid Avalanche disaster.
      */
     @ConfField(mutable = true)
-    public static int max_query_retry_time = 2;
+    public static int max_query_retry_time = 10; // MOHAYMEN, set from 2 to 10
 
     /**
      * In order not to wait too long for create table(index), set a max timeout.

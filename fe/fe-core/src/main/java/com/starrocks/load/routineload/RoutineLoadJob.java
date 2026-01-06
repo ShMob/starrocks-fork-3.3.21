@@ -78,6 +78,7 @@ import com.starrocks.persist.gson.GsonPostProcessable;
 import com.starrocks.planner.StreamLoadPlanner;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.DefaultCoordinator;
+import com.starrocks.qe.ExecuteExceptionHandler;
 import com.starrocks.qe.OriginStatement;
 import com.starrocks.qe.QeProcessorImpl;
 import com.starrocks.qe.SessionVariable;
@@ -1330,6 +1331,13 @@ public abstract class RoutineLoadJob extends AbstractTxnStateChangeCallback
                 LOG.warn(
                         "routine load task [job name {}, task id {}] aborted because of {}, remove old task and generate new one",
                         name, routineLoadTaskInfo.getId().toString(), txnStatusChangeReasonStr);
+                // MOHAYMEN: Fix errors on tablets
+                try {
+                    ExecuteExceptionHandler.checkAndRepairCorruptedReplicaExceptions(
+                            txnStatusChangeReasonStr, ConnectContext.get());
+                } catch (Exception e) {
+                    LOG.warn("MHMNLOG - In RoutineLoadJob, got exception while handling/repairing" + e.getMessage());
+                }
             } else if (txnStatus == TransactionStatus.COMMITTED) {
                 // this txn is just COMMITTED, create new task when the this txn is VISIBLE
                 // or if publish version task has some error, there will be lots of COMMITTED txns in GlobalTransactionMgr

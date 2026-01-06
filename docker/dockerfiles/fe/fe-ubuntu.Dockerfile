@@ -22,7 +22,7 @@ ARG USER=starrocks
 ARG MINIMAL=false
 
 
-ARG ARTIFACTIMAGE=starrocks/artifacts-ubuntu:latest
+ARG ARTIFACTIMAGE=mohammadmaso/starrocks/artifacts-enhanced:4.3.18
 FROM ${ARTIFACTIMAGE} as artifacts-from-image
 
 # create a docker build stage that copy locally build artifacts

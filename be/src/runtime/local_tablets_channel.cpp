@@ -188,10 +188,15 @@ void LocalTabletsChannel::add_segment(brpc::Controller* cntl, const PTabletWrite
     std::shared_lock<bthreads::BThreadSharedMutex> lk(_rw_mtx);
     ClosureGuard closure_guard(done);
     auto it = _delta_writers.find(request->tablet_id());
+    auto node_id_msg = _node_id > 0 ? std::to_string(_node_id) : "unknown"; // MOHAYMEN
     if (it == _delta_writers.end()) {
         response->mutable_status()->set_status_code(TStatusCode::INTERNAL_ERROR);
         response->mutable_status()->add_error_msgs(
-                fmt::format("PTabletWriterAddSegmentRequest tablet_id {} not exists", request->tablet_id()));
+                // MOHAYMEN START
+                // fmt::format("PTabletWriterAddSegmentRequest tablet_id {} not exists", request->tablet_id()));
+                fmt::format("PTabletWriterAddSegmentRequest tablet_id {} not exists, [ID: {}]",
+                            request->tablet_id(), node_id_msg));
+                // MOHAYMEN END
         return;
     }
     auto& delta_writer = it->second;

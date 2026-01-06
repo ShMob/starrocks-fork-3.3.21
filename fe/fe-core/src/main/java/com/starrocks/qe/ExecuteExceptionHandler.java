@@ -17,6 +17,8 @@ package com.starrocks.qe;
 import com.google.common.collect.ImmutableSet;
 import com.starrocks.analysis.SlotId;
 import com.starrocks.catalog.HiveTable;
+import com.starrocks.catalog.Replica;
+import com.starrocks.catalog.TabletInvertedIndex;
 import com.starrocks.common.Config;
 import com.starrocks.common.InternalErrorCode;
 import com.starrocks.common.Pair;
@@ -33,6 +35,10 @@ import com.starrocks.rpc.RpcException;
 import com.starrocks.server.CatalogMgr;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.StatementPlanner;
+import com.starrocks.sql.ast.AdminSetReplicaStatusStmt;
+import com.starrocks.sql.ast.CreateTableAsSelectStmt;
+import com.starrocks.sql.ast.CreateTableLikeStmt;
+import com.starrocks.sql.ast.CreateTableStmt;
 import com.starrocks.sql.ast.QueryStatement;
 import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.optimizer.statistics.IRelaxDictManager;
@@ -46,6 +52,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class ExecuteExceptionHandler {
 
@@ -163,13 +171,259 @@ public class ExecuteExceptionHandler {
                                 context.parsedStmt.getOrigStmt().originStmt,
                         e1);
             }
+            // MOHAYMEN START
+            com.starrocks.qe.ExecuteExceptionHandler.handle(e1, context);
+            // MOHAYMEN END
             throw e;
         }
     }
 
+    // MOHAYMEN START
+    // private static void handleUserException(StarRocksException e, RetryContext context) throws Exception {
+    //     String msg = e.getMessage();
+    //     if (context.parsedStmt instanceof QueryStatement) {
+    //         for (String errMsg : SCHEMA_NOT_MATCH_ERROR) {
+    //             if (msg.contains(errMsg)) {
+    //                 rebuildExecPlan(e, context);
+    //                 return;
+    //             }
+    //         }
+    //         // if it is cancelled due to backend not alive, rebuild the plan and retry again
+    //         if (e.getInternalErrorCode().equals(InternalErrorCode.CANCEL_NODE_NOT_ALIVE_ERR)) {
+    //             rebuildExecPlan(e, context);
+    //             return;
+    //         }
+    //     }
+    //     throw e;
+    // }
+
+
+
+
+    private static class TabletInfo {
+        public final long tabletId;
+        public final long backendId;
+
+        public TabletInfo(long tabletId, long backendId) {
+            this.tabletId = tabletId;
+            this.backendId = backendId;
+        }
+    }
+
+    private static com.starrocks.qe.ExecuteExceptionHandler.TabletInfo extractTabletIdAndBEIdFromErr(String msg) {
+        long tabletId = -1;
+        long backendId = -1;
+        try {
+            if (msg.contains("no delete vector found") || msg.contains("Load rowset failed") 
+                        || msg.contains("Load segment failed")) {
+                Pattern pattern = Pattern.compile("tablet:(\\d+)");
+                Matcher matcher = pattern.matcher(msg);
+
+                Pattern bePattern = Pattern.compile("BE:(\\d+)");
+                Matcher beMatcher = bePattern.matcher(msg);
+
+                if (matcher.find()) {
+                    tabletId = Long.parseLong(matcher.group(1));
+                }
+                if (beMatcher.find()) {
+                    backendId = Long.parseLong(beMatcher.group(1));
+                }
+            } else if (msg.contains("tablet does not exist")) {
+                Pattern pattern = Pattern.compile("tablet_id=(\\d+)");
+                Matcher matcher = pattern.matcher(msg);
+
+                Pattern bePattern = Pattern.compile("\\[id=(\\d+)");
+                Matcher beMatcher = bePattern.matcher(msg);
+
+                if (matcher.find()) {
+                    tabletId = Long.parseLong(matcher.group(1));
+                }
+                if (beMatcher.find()) {
+                    backendId = Long.parseLong(beMatcher.group(1));
+                }
+            } else if (msg.contains("PTabletWriterAddSegmentRequest tablet_id")) {
+                Pattern pattern = Pattern.compile("tablet_id (\\d+)");
+                Matcher matcher = pattern.matcher(msg);
+
+                Pattern bePattern = Pattern.compile("\\[ID: (\\d+)]");
+                Matcher beMatcher = bePattern.matcher(msg);
+
+                if (matcher.find()) {
+                    tabletId = Long.parseLong(matcher.group(1));
+                }
+                if (beMatcher.find()) {
+                    backendId = Long.parseLong(beMatcher.group(1));
+                }
+            } else {
+                Pattern pattern = Pattern.compile("(/opt.*?\\.dat)");
+                Matcher matcher = pattern.matcher(msg);
+                if (matcher.find()) {
+                    String path = matcher.group(1);
+                    String[] parts = path.split("/");
+                    if (parts.length > 6) {
+                        tabletId = Long.parseLong(parts[7]); // 0-based index
+                    }
+                }
+                // 2️⃣ Extract number after BE:
+                Pattern bePattern = Pattern.compile("BE:(\\d+)");
+                Matcher beMatcher = bePattern.matcher(msg);
+                if (beMatcher.find()) {
+                    backendId = Long.parseLong(beMatcher.group(1));
+                }
+            }
+
+        } catch (Exception excp) {
+            LOG.warn("MHMNLOG - Couldn't find the tablet or backend id, " +
+                            "continuing with tablet and backend excpetion: {}", excp);
+        }
+        return new com.starrocks.qe.ExecuteExceptionHandler.TabletInfo(tabletId, backendId);
+
+    }
+
+    // Set replica status to bad
+    private static void markReplicaAsBad(com.starrocks.qe.ExecuteExceptionHandler.TabletInfo tabletInfo,
+                                         ConnectContext context) {
+        try {
+            StatementBase statementBase;
+            String originStmt = String.format(
+                    "admin set replica status" +
+                            " properties(\"tablet_id\" =" +
+                            " \"%s\",\"backend_id\" = \"%s\",\"status\" = \"bad\");",
+                    String.valueOf(tabletInfo.tabletId), String.valueOf(tabletInfo.backendId)
+            );
+            LOG.info("MHMNLOG - Running statement in executeExceptionHandler: {}",
+                    originStmt);
+            statementBase =
+                    com.starrocks.sql.parser.SqlParser.parse(originStmt,
+                            context.getSessionVariable()).get(0);
+            com.starrocks.sql.analyzer.Analyzer.analyze(statementBase, context);
+            AdminSetReplicaStatusStmt stmt = (AdminSetReplicaStatusStmt) statementBase;
+            GlobalStateMgr.getCurrentState().getLocalMetastore().setReplicaStatus(stmt);
+            LOG.info("MHMNLOG - In markReplicaAsBad, Marked tablet {} on backend {}" +
+                            " as bad due to bad page error by running statement",
+                    tabletInfo.tabletId, tabletInfo.backendId);
+            Thread.sleep(1000);
+        } catch (Exception excp) {
+            LOG.warn("MHMNLOG - In markReplicaAsBad, " +
+                    "Failed to set replica to bad: {}", excp);
+        }
+    }
+
+    // verify that the replica status actually changed before logging success
+    private static boolean isReplicaBad(com.starrocks.qe.ExecuteExceptionHandler.TabletInfo tabletInfo) {
+        boolean markedBad = false;
+        try {
+            TabletInvertedIndex invertedIndex = GlobalStateMgr.getCurrentState().getTabletInvertedIndex();
+            Replica replica = invertedIndex.getReplica(tabletInfo.tabletId, tabletInfo.backendId);
+            if (replica != null) {
+                // Replica#getState() returns an enum; compare to BAD
+                // (use Replica.ReplicaState to reference the enum defined in Replica)
+                if (replica.isBad()) {
+                    markedBad = true;
+                }
+            }
+            if (markedBad) {
+                LOG.info("MHMNLOG - After first SetReplicaAsBad Tablet {} " +
+                                "on backend {} is set to bad.",
+                        tabletInfo.tabletId, tabletInfo.backendId);
+            } else {
+                LOG.warn("MHMNLOG - After first SetReplicaAsBad Tablet {} " +
+                                "on backend {} is not set to bad.",
+                        tabletInfo.tabletId, tabletInfo.backendId);
+            }
+        } catch (Exception excp) {
+            LOG.warn("MHMNLOG - In isReplicaBad, Failed with exception" +
+                    ": {}", excp);
+        }
+        return markedBad;
+    }
+
+    private static boolean isCorruptedTabletErr(String msg) {
+        return msg.contains("Bad page")
+                || msg.contains("invalid pos")
+                || msg.contains("num of element information corrupted")
+                || msg.contains("invalid size_of_elem")
+                || msg.contains("invalid data size")
+                || msg.contains("Size information unmatched")
+                || msg.contains("no delete vector found")
+                || msg.contains("invalid size info")
+                || msg.contains("can not read fully")
+                || msg.contains("Load rowset failed")
+                || msg.contains("Load segment failed")
+                || msg.contains("tablet does not exist")
+                || msg.contains("invalid encoding")
+                || msg.contains("PTabletWriterAddSegmentRequest tablet_id");
+    }
+
+    public static boolean isSupportedQueryErr(String msg) {
+        return msg.contains("invalid encoding")
+                || msg.contains("is not exists")
+                || msg.contains("files are not sorted properly");
+    }
+
+    public static boolean isSupportedFatalErr(String msg) {
+        return msg.contains("crash of backends")
+                || msg.contains("Host is down")
+                || msg.contains("Backend node not found");
+    }
+
+    public static boolean isSupportedLoadErr(String msg) {
+        return msg.contains("no associated load channel")
+                || msg.contains("clear_meta inprogress")
+                || msg.contains("fail to add visible rowset to tablet")
+                || msg.contains("publish_version has error.")
+                || msg.contains("Txn are correpsonds to two different rowsets.");
+    }
+
+    // Check for bad page errors and if the msg is a bad page/corrupted tablet err set replica to bad, rebuild plan and return true, if not then return false
+    private static boolean handleCorruptedTabletExceptionsAndRebuildExecPlan(UserException e,
+                  com.starrocks.qe.ExecuteExceptionHandler.RetryContext context) throws Exception {
+        LOG.warn("MHMNLOG - Entered handleCorruptedTabletExceptionsAndRebuildExecPlan");
+        String msg = e.getMessage();
+        if (checkAndRepairCorruptedReplicaExceptions(msg, context.connectContext)
+                || isSupportedQueryErr(msg) || isSupportedFatalErr(msg)) {
+            LOG.warn("MHMNLOG - In handleCorruptedTabletExceptionsAndRebuildExecPlan: " +
+                    "rebuilding plan");
+            rebuildExecPlan(e, context);
+            return true;
+        }
+        LOG.warn("MHMNLOG - In handleCorruptedTabletExceptionsAndRebuildExecPlan, " +
+                "returning false");
+        return false;
+    }
+
+    // Check for bad page errors and if the msg is a bad page/corrupted tablet err set replica to bad, rebuild plan and return true, if not then return false
+    public static boolean checkAndRepairCorruptedReplicaExceptions(String msg,
+                                                                   ConnectContext context) throws Exception {
+        LOG.warn("MHMNLOG - Entered checkAndRepairCorruptedReplicaExceptions");
+        // String msg = e.getMessage();
+        if (isCorruptedTabletErr(msg)) {
+            // Parse tablet_id and backend_id from the message
+            com.starrocks.qe.ExecuteExceptionHandler.TabletInfo tabletInfo = extractTabletIdAndBEIdFromErr(msg);
+            try {
+                if (tabletInfo.tabletId != -1 && tabletInfo.backendId != -1) {
+                    markReplicaAsBad(tabletInfo, context);
+                    isReplicaBad(tabletInfo);
+                }
+            } catch (Exception parseEx) {
+                LOG.warn("MHMNLOG - Failed to parse tablet_id and " +
+                                "backend_id from bad page message: {}",
+                        msg, parseEx);
+            }
+            return true;
+        }
+        LOG.warn("MHMNLOG - In checkAndRepairCorruptedReplicaExceptions, " +
+                "returning false");
+        return false;
+    }
+
+
+    // TODO: This is where use exception handles.
     private static void handleUserException(StarRocksException e, RetryContext context) throws Exception {
         String msg = e.getMessage();
-        if (context.parsedStmt instanceof QueryStatement) {
+        if (context.parsedStmt instanceof QueryStatement || context.parsedStmt instanceof CreateTableStmt ||
+            context.parsedStmt instanceof CreateTableAsSelectStmt ||
+            context.parsedStmt instanceof CreateTableLikeStmt) {
             for (String errMsg : SCHEMA_NOT_MATCH_ERROR) {
                 if (msg.contains(errMsg)) {
                     rebuildExecPlan(e, context);
@@ -179,6 +433,9 @@ public class ExecuteExceptionHandler {
             // if it is cancelled due to backend not alive, rebuild the plan and retry again
             if (e.getInternalErrorCode().equals(InternalErrorCode.CANCEL_NODE_NOT_ALIVE_ERR)) {
                 rebuildExecPlan(e, context);
+                return;
+            }
+            if (handleCorruptedTabletExceptionsAndRebuildExecPlan(e, context)) {
                 return;
             }
         }

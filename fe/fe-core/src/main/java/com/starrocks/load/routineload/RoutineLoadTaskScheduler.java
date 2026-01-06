@@ -255,10 +255,18 @@ public class RoutineLoadTaskScheduler extends FrontendDaemon {
             throw e;
         } catch (StarRocksException e) {
             releaseBeSlot(routineLoadTaskInfo);
-            routineLoadManager.getJob(routineLoadTaskInfo.getJobId())
-                    .updateState(JobState.PAUSED,
-                            new ErrorReason(e.getInternalErrorCode(), "failed to create task: " + e.getMessage()),
-                            false);
+            // MOHAYMEN START
+            if (!e.getMessage().contains("backend is down")) {
+                routineLoadManager.getJob(routineLoadTaskInfo.getJobId())
+                        .updateState(JobState.PAUSED,
+                                new ErrorReason(e.getInternalErrorCode(), "failed to create task: " + e.getMessage()),
+                                false);
+            }
+            // routineLoadManager.getJob(routineLoadTaskInfo.getJobId())
+            //         .updateState(JobState.PAUSED,
+            //                 new ErrorReason(e.getInternalErrorCode(), "failed to create task: " + e.getMessage()),
+            //                 false);
+            // MOHAYMEN END
             throw e;
         }
 

@@ -34,6 +34,7 @@
 
 #include "storage/rowset/indexed_column_reader.h"
 
+#include <fmt/format.h> // MOHAYMEN
 #include "fs/fs.h"
 #include "gutil/strings/substitute.h" // for Substitute
 #include "storage/key_coder.h"
@@ -119,7 +120,17 @@ Status IndexedColumnIterator::_read_data_page(const PagePointer& pp) {
     RETURN_IF_ERROR(_reader->read_page(_opts, pp, &handle, &body, &footer));
     // parse data page
     // note that page_index is not used in IndexedColumnIterator, so we pass 0
-    return parse_page(&_data_page, std::move(handle), body, footer.data_page_footer(), _reader->encoding_info(), pp, 0);
+    // MOHAYMEN START
+    // return parse_page(&_data_page, std::move(handle), body, footer.data_page_footer(), _reader->encoding_info(), pp, 0);
+    Status st = parse_page(&_data_page, std::move(handle), body, footer.data_page_footer(), _reader->encoding_info(), pp, 0);
+
+    if (!st.ok()) {
+        // Add file context to decoder init errors (indexed column)
+        std::string file_path = _opts.read_file != nullptr ? _opts.read_file->filename() : "unknown";
+        return st.clone_and_prepend(fmt::format("Indexed column file: {}", file_path));
+    }
+    return st;
+    // MOHAYMEN END
 }
 
 Status IndexedColumnIterator::seek_to_ordinal(ordinal_t idx) {

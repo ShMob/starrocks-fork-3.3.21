@@ -199,6 +199,10 @@ public:
 
     bool has_remain_json() const { return _has_remain; }
 
+    // MOHAYMEN START
+    const std::string& segment_file_name() const { return _segment->file_name(); }
+    // MOHAYMEN END
+
 private:
     StatusOr<std::unique_ptr<ColumnIterator>> _new_json_iterator(ColumnAccessPath* path = nullptr,
                                                                  const TabletColumn* column = nullptr);
@@ -231,6 +235,7 @@ private:
 
     Status _load_inverted_index(const std::shared_ptr<TabletIndex>& index_meta, const SegmentReadOptions& opts);
 
+    // MOHAYMEN: COMMENT ONLY: Return the segment file name for error reporting
     NgramBloomFilterReaderOptions _get_reader_options_for_ngram() const;
 
     bool _inverted_index_loaded() const { return invoked(_inverted_index_load_once); }

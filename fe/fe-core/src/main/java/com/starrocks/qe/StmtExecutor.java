@@ -553,8 +553,11 @@ public class StmtExecutor {
         // execPlan is the output of planner
         ExecPlan execPlan = null;
         try (Timer ignored = Tracers.watchScope("Total")) {
+            // LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor - Entering Try Scope in Timer Ignored",
+            //             DebugUtil.printId(context.getExecutionId()));
             redirectStatus = parsedStmt.getRedirectStatus();
             if (!isForwardToLeader()) {
+                // LOG.warn("MHMNLOG - Not forwarding to the leader, isForwardToLeader false");
                 if (context.shouldDumpQuery()) {
                     if (context.getDumpInfo() == null) {
                         context.setDumpInfo(new QueryDumpInfo(context));
@@ -574,6 +577,8 @@ public class StmtExecutor {
                         execPlan = StatementPlanner.plan(parsedStmt, context);
                     }
                 } else if (parsedStmt instanceof ExecuteStmt) {
+                    LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor - Entering ExecuteStmt Scope",
+                                DebugUtil.printId(context.getExecutionId()));
                     ExecuteStmt executeStmt = (ExecuteStmt) parsedStmt;
                     com.starrocks.sql.analyzer.Analyzer.analyze(executeStmt, context);
                     prepareStmtContext = context.getPreparedStmt(executeStmt.getStmtName());
@@ -708,6 +713,8 @@ public class StmtExecutor {
             }
 
             if (parsedStmt instanceof QueryStatement) {
+                LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor - Entering QueryStatement Scope",
+                        DebugUtil.printId(context.getExecutionId()));
                 final boolean isStatisticsJob = AnalyzerUtils.isStatisticsJob(context, parsedStmt);
                 context.setStatisticsJob(isStatisticsJob);
 
@@ -718,6 +725,9 @@ public class StmtExecutor {
                 ExecuteExceptionHandler.RetryContext retryContext =
                         new ExecuteExceptionHandler.RetryContext(0, execPlan, context, parsedStmt);
                 for (int i = 0; i < retryTime; i++) {
+                    LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor - retryLoop - QueryStatement - " +
+                            "Entering the retry loop for {} time",
+                            DebugUtil.printId(context.getExecutionId()), i + 1);
                     boolean needRetry = false;
                     retryContext.setRetryTime(i);
                     try {
@@ -738,6 +748,9 @@ public class StmtExecutor {
                         if (i == retryTime - 1 || context instanceof ArrowFlightSqlConnectContext) {
                             throw e;
                         }
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor - retryLoop - QueryStatement " +
+                                "- Entering ExecuteExceptionHandler class. message: {}",
+                                DebugUtil.printId(context.getExecutionId()), e.getMessage());
                         ExecuteExceptionHandler.handle(e, retryContext);
                         if (!context.getMysqlChannel().isSend()) {
                             String originStmt;
@@ -747,7 +760,10 @@ public class StmtExecutor {
                                 originStmt = this.originStmt.originStmt;
                             }
                             needRetry = true;
-                            LOG.warn("retry {} times. stmt: {}", (i + 1), originStmt);
+                            LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor - retry {} times. - " +
+                                    "retryLoop - QueryStatement - stmt: {}",
+                                    DebugUtil.printId(context.getExecutionId()), (i + 1), originStmt);
+                            // LOG.warn("retry {} times. stmt: {}", (i + 1), originStmt);
                         } else {
                             throw e;
                         }
@@ -809,9 +825,110 @@ public class StmtExecutor {
             } else if (parsedStmt instanceof SetCatalogStmt) {
                 handleSetCatalogStmt();
             } else if (parsedStmt instanceof CreateTableAsSelectStmt) {
-                handleCreateTableAsSelectStmt(beginTimeInNanoSecond);
+                // handleCreateTableAsSelectStmt(beginTimeInNanoSecond);
+                int retryTime = Config.max_query_retry_time;
+                int retryTimeForDataCorruption = 20;
+                int iForDataCorruption = 0;
+                for (int i = 0; i < retryTime && iForDataCorruption < retryTimeForDataCorruption; i++) {
+                    boolean needRetryCorruption = false;
+                    try {
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - " +
+                                        "Trying CreateTableAsSelectStmt for {}th time.",
+                                DebugUtil.printId(context.getExecutionId()), i + 1);
+                        handleCreateTableAsSelectStmt(beginTimeInNanoSecond);
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - " +
+                                "After CreateTableAsSelectStmt successfully finished in {}th time.",
+                                DebugUtil.printId(context.getExecutionId()), i + 1);
+                        break;
+                    } catch (Exception e) {
+                        String msg = e.getMessage();
+                        if (i == retryTime - 1 || iForDataCorruption == retryTimeForDataCorruption - 1) {
+                            throw e;
+                        } else {
+                            needRetryCorruption =
+                                    ExecuteExceptionHandler.checkAndRepairCorruptedReplicaExceptions(
+                                            msg, context);
+                            boolean needRetry = needRetryCorruption
+                                    || ExecuteExceptionHandler.isSupportedFatalErr(msg)
+                                    || ExecuteExceptionHandler.isSupportedQueryErr(msg)
+                                    || ExecuteExceptionHandler.isSupportedLoadErr(msg);
+
+                            if (!needRetry && i > 5) {
+                                throw e;
+                            }
+
+                            if (needRetryCorruption) {
+                                iForDataCorruption += 1;
+                                i -= 1;
+                            }
+                        }
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - CreateTableAsSelectStmt - " +
+                                "message: {}", DebugUtil.printId(context.getExecutionId()), e.getMessage());
+                    }
+                    if (needRetryCorruption) {
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - CreateTableAsSelectStmt - " +
+                                        "Sleeping for {} ms after {}th try for data corruption ({}th try)",
+                                DebugUtil.printId(context.getExecutionId()), 20L, i + 1, iForDataCorruption + 1);
+                        Thread.sleep(20L);
+                    } else if (i >= 4) {
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - CreateTableAsSelectStmt - " +
+                                "Sleeping for {} ms after {}th try",
+                                DebugUtil.printId(context.getExecutionId()), i * i * 500L, i + 1);
+                        Thread.sleep(i * i * 500L);
+                    }
+                }
             } else if (parsedStmt instanceof DmlStmt) {
-                handleDMLStmtWithProfile(execPlan, (DmlStmt) parsedStmt);
+                // handleDMLStmtWithProfile(execPlan, (DmlStmt) parsedStmt);
+                int retryTime = Config.max_query_retry_time;
+                int retryTimeForDataCorruption = 20;
+                int iForDataCorruption = 0;
+                for (int i = 0; i < retryTime && iForDataCorruption < retryTimeForDataCorruption; i++) {
+                    boolean needRetryCorruption = false;
+                    try {
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - " +
+                                "Trying DMLStmt for {}th time.",
+                                DebugUtil.printId(context.getExecutionId()), i + 1);
+                        handleDMLStmtWithProfile(execPlan, (DmlStmt) parsedStmt);
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - " +
+                                "After DMLStmt successfully finished in {}th time.",
+                                DebugUtil.printId(context.getExecutionId()), i + 1);
+                        break;
+                    } catch (Exception e) {
+                        String msg = e.getMessage();
+                        if (i == retryTime - 1 || iForDataCorruption == retryTimeForDataCorruption - 1) {
+                            throw e;
+                        } else {
+                            needRetryCorruption =
+                                    ExecuteExceptionHandler.checkAndRepairCorruptedReplicaExceptions(
+                                            msg, context);
+                            boolean needRetry = needRetryCorruption
+                                    || ExecuteExceptionHandler.isSupportedFatalErr(msg)
+                                    || ExecuteExceptionHandler.isSupportedQueryErr(msg)
+                                    || ExecuteExceptionHandler.isSupportedLoadErr(msg);
+                            if (!needRetry && i > 5) {
+                                throw e;
+                            }
+                            if (needRetryCorruption) {
+                                iForDataCorruption += 1;
+                                i -= 1;
+                            }
+                        }
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - DMLStmt - " +
+                                "message: {}",
+                                DebugUtil.printId(context.getExecutionId()), e.getMessage());
+                    }
+                    if (needRetryCorruption) {
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - DMLStmt - " +
+                                        "Sleeping for {} ms after {}th try for data corruption ({}th try)",
+                                DebugUtil.printId(context.getExecutionId()), 20L, i + 1, iForDataCorruption + 1);
+                        Thread.sleep(20L);
+                    } else if (i >= 4) {
+                        LOG.warn("MHMNLOG - ctx queryId = {} - StmtExecutor retryLoop - DMLStmt - " +
+                                        "Sleeping for {} ms after {}th try",
+                                DebugUtil.printId(context.getExecutionId()), i * i * 500L, i + 1);
+                        Thread.sleep(i * i * 500L);
+                    }
+                }
             } else if (parsedStmt instanceof DdlStmt) {
                 handleDdlStmt();
             } else if (parsedStmt instanceof ShowStmt) {

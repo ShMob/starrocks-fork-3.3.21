@@ -208,7 +208,17 @@ Status ScalarColumnIterator::_seek_to_pos_in_page(ParsedPage* page, ordinal_t of
         // fast path, do nothing
         return Status::OK();
     }
-    return page->seek(offset_in_page);
+    // MOHAYMEN START
+    // return page->seek(offset_in_page);
+    Status st = page->seek(offset_in_page);
+
+    if (!st.ok()) {
+        // Add segment file context to error message for better debugging
+        std::string segment_path = _reader != nullptr ? _reader->segment_file_name() : "unknown";
+        return st.clone_and_prepend(fmt::format("Segment file: {}", segment_path));
+    }
+    return st;
+    // MOHAYMEN END
 }
 
 Status ScalarColumnIterator::next_batch(size_t* n, Column* dst) {
@@ -366,7 +376,18 @@ Status ScalarColumnIterator::_load_dict_page() {
     } else {
         _dict_decoder = std::make_unique<BitShufflePageDecoder<Type>>(dict_data);
     }
-    return _dict_decoder->init();
+
+    // MOHAYMEN START
+    // return _dict_decoder->init();
+
+    Status st = _dict_decoder->init();
+
+    if (!st.ok()) {
+        std::string segment_path = _reader != nullptr ? _reader->segment_file_name() : "unknown";
+        return st.clone_and_prepend(fmt::format("Dictionary page - Segment file: {}", segment_path));
+    }
+    return st;
+    // MOHAYMEN END
 }
 
 template <LogicalType Type>
@@ -396,8 +417,18 @@ Status ScalarColumnIterator::_read_data_page(const OrdinalPageIndexIterator& ite
     Slice page_body;
     PageFooterPB footer;
     RETURN_IF_ERROR(_reader->read_page(_opts, iter.page(), &handle, &page_body, &footer));
-    RETURN_IF_ERROR(parse_page(&_page, std::move(handle), page_body, footer.data_page_footer(),
-                               _reader->encoding_info(), iter.page(), iter.page_index()));
+    // MOHAYMEN START
+    // RETURN_IF_ERROR(parse_page(&_page, std::move(handle), page_body, footer.data_page_footer(),
+    //                            _reader->encoding_info(), iter.page(), iter.page_index()));
+
+    // Wrap parse_page to add segment file context to any decoder init errors
+    Status st = parse_page(&_page, std::move(handle), page_body, footer.data_page_footer(),
+                          _reader->encoding_info(), iter.page(), iter.page_index());
+    if (!st.ok()) {
+        std::string segment_path = _reader != nullptr ? _reader->segment_file_name() : "unknown";
+        return st.clone_and_prepend(fmt::format("Segment file: {}", segment_path));
+    }
+    // MOHAYMEN END
 
     // dictionary page is read when the first data page that uses it is read,
     // this is to optimize the memory usage: when there is no query on one column, we could

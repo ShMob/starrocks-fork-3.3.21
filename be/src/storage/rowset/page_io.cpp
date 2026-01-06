@@ -193,10 +193,30 @@ Status read_and_decompress_page_internal(const PageReadOptions& opts, PageHandle
         SCOPED_RAW_TIMER(&opts.stats->io_ns);
         // todo override is_cache_hit
         if (opts.read_file->is_cache_hit()) {
-            RETURN_IF_ERROR(opts.read_file->read_at_fully(opts.page_pointer.offset, page_slice.data, page_slice.size));
+            // MOHAYMEN START
+            // RETURN_IF_ERROR(opts.read_file->read_at_fully(opts.page_pointer.offset, page_slice.data, page_slice.size));
+
+            Status st = opts.read_file->read_at_fully(opts.page_pointer.offset, page_slice.data, page_slice.size);
+            if (!st.ok()) {
+                return st.clone_and_prepend(
+                        strings::Substitute("Segment file: $0, offset: $1, size: $2",
+                                            opts.read_file->filename(), opts.page_pointer.offset, page_slice.size));
+            }
+            // MOHAYMEN END
             ++opts.stats->pages_from_local_disk;
         } else {
-            RETURN_IF_ERROR(opts.read_file->read_at_fully(opts.page_pointer.offset, page_slice.data, page_slice.size));
+            // MOHAYMEN START
+            // RETURN_IF_ERROR(opts.read_file->read_at_fully(opts.page_pointer.offset, page_slice.data, page_slice.size));
+
+            Status st = opts.read_file->read_at_fully(opts.page_pointer.offset, page_slice.data, page_slice.size);
+
+            if (!st.ok()) {
+                return st.clone_and_prepend(
+                        strings::Substitute("Segment file: $0, offset: $1, size: $2",
+                                            opts.read_file->filename(), opts.page_pointer.offset, page_slice.size));
+            }
+	        RETURN_IF_ERROR(opts.read_file->read_at_fully(opts.page_pointer.offset, page_slice.data, page_slice.size));
+            // MOHAYMEN END
         }
         opts.stats->compressed_bytes_read_request += page_size;
         ++opts.stats->io_count_request;

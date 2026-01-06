@@ -306,6 +306,21 @@ void DataDir::load() {
         if (!config::ignore_load_tablet_failure) {
             LOG(FATAL) << "load tablets encounter failure. stop BE process. path: " << _path;
         }
+
+        // MOHAYMEN START
+        if (config::remove_failed_tablets_at_startup) {
+            for (int64_t tablet_id : failed_tablet_ids) {
+                Status st = TabletMetaManager::remove(this, tablet_id);
+                if (!st.ok()) {
+                    LOG(ERROR) << "MHMNLOG (BE Start): Failed to delete tablet meta for tablet_id: " << tablet_id
+                               << ", status: " << st.to_string();
+                } else {
+                    LOG(WARNING) << "MHMNLOG (BE Start): Successfully deleted tablet meta for failed tablet_id: "
+                              << tablet_id;
+                }
+            }
+        }
+        // MOHAYMEN END
     }
     if (!load_tablet_status.ok()) {
         LOG(FATAL) << "there is failure when scan rockdb tablet metas, quit process"

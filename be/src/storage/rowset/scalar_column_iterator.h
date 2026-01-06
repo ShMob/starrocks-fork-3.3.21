@@ -110,7 +110,10 @@ public:
                                                                         Column* dst) override;
 
 private:
-    static Status _seek_to_pos_in_page(ParsedPage* page, ordinal_t offset_in_page);
+    // MOHAYMEN START
+    // static Status _seek_to_pos_in_page(ParsedPage* page, ordinal_t offset_in_page);
+    Status _seek_to_pos_in_page(ParsedPage* page, ordinal_t offset_in_page);
+    // MOHAYMEN END
     Status _load_next_page(bool* eos);
     Status _read_data_page(const OrdinalPageIndexIterator& iter);
 

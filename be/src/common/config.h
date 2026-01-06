@@ -764,7 +764,10 @@ CONF_Int32(txn_map_shard_size, "128");
 CONF_Int32(txn_shard_size, "1024");
 
 // Whether to continue to start be when load tablet from header failed.
-CONF_Bool(ignore_load_tablet_failure, "false");
+CONF_Bool(ignore_load_tablet_failure, "true");
+
+// MOHAYMEN CONFIG: Whether to remove failed tablets at the start step of be.
+CONF_Bool(remove_failed_tablets_at_startup, "true");
 
 // Whether to continue to start be when load tablet from header failed.
 CONF_Bool(ignore_rowset_stale_unconsistent_delete, "false");
